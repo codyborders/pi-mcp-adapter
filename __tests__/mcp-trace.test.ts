@@ -4,7 +4,7 @@ import {
   createMcpTraceEvent,
   isMcpTraceEnabled,
   McpTraceWriter,
-  wrapTransportWithMcpTrace,
+  instrumentTransportWithMcpTrace,
 } from "../mcp-trace.ts";
 
 function fakeTransport(overrides: Partial<Transport> = {}): Transport {
@@ -113,7 +113,7 @@ describe("MCP protocol tracing", () => {
     const incoming = vi.fn();
     const sent = vi.fn(async () => undefined);
     const underlying = fakeTransport({ send: sent });
-    const wrapped = wrapTransportWithMcpTrace(underlying, "demo", "stdio", {
+    const wrapped = instrumentTransportWithMcpTrace(underlying, "demo", "stdio", {
       record: event => writer.write(event),
     });
     wrapped.onmessage = incoming;
@@ -126,10 +126,22 @@ describe("MCP protocol tracing", () => {
     expect(writer.isDisabled).toBe(true);
   });
 
+  it("instruments each concrete transport only once", async () => {
+    const underlying = fakeTransport({ hasPerRequestStream: true });
+    const observer = { record: vi.fn() };
+
+    const first = instrumentTransportWithMcpTrace(underlying, "demo", "stdio", observer);
+    const second = instrumentTransportWithMcpTrace(first, "demo", "stdio", observer);
+    await second.send({ jsonrpc: "2.0", id: 1, method: "ping", params: {} });
+
+    expect(second).toBe(underlying);
+    expect(observer.record).toHaveBeenCalledOnce();
+  });
+
   it("does not let a throwing observer break transport callbacks", async () => {
     const underlying = fakeTransport({ hasPerRequestStream: true });
     const observer = { record: () => { throw new Error("trace failure"); } };
-    const wrapped = wrapTransportWithMcpTrace(underlying, "demo", "stdio", observer);
+    const wrapped = instrumentTransportWithMcpTrace(underlying, "demo", "stdio", observer);
     expect(wrapped.hasPerRequestStream).toBe(true);
     const incoming = vi.fn();
     wrapped.onmessage = incoming;

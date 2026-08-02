@@ -460,6 +460,11 @@ export function updateMetadataCache(
   const definition = state.config.mcpServers[serverName];
   if (!definition || isServerDisabled(definition)) return;
 
+  const cachePolicy = connection.protocolEra === "modern"
+    ? connection.metadataCachePolicy
+    : undefined;
+  if (cachePolicy?.status === "incomplete") return;
+
   const configHash = computeServerHash(definition);
   const existing = loadMetadataCache();
   const existingEntry = existing?.servers?.[serverName];
@@ -471,6 +476,7 @@ export function updateMetadataCache(
     : serializePrompts(connection.prompts ?? []);
 
   if (
+    connection.protocolEra !== "modern" &&
     definition.exposeResources !== false &&
     resources.length === 0 &&
     existingEntry?.resources?.length &&
@@ -480,23 +486,22 @@ export function updateMetadataCache(
     resources = existingEntry.resources;
   }
 
-  const entry: ServerCacheEntry = {
+  const entryContents = {
     configHash,
-    ...(connection.protocolEra !== undefined ? { protocolEra: connection.protocolEra } : {}),
-    ...(connection.protocolEra === "modern"
-      ? {
-          cacheScope: connection.metadataCachePolicy?.cacheScope ?? "private",
-          ...(connection.metadataCachePolicy?.expiresAt !== undefined
-            ? { expiresAt: connection.metadataCachePolicy.expiresAt }
-            : {}),
-        }
-      : {}),
     tools,
     resources,
     ...(prompts !== undefined ? { prompts } : {}),
     instructions: connection.instructions,
     cachedAt: Date.now(),
   };
+  const entry: ServerCacheEntry = connection.protocolEra === "modern"
+    ? cachePolicy?.status === "public"
+      ? { ...entryContents, protocolEra: "modern", cacheScope: "public", expiresAt: cachePolicy.expiresAt }
+      : { ...entryContents, protocolEra: "modern", cacheScope: "private" }
+    : {
+        ...entryContents,
+        ...(connection.protocolEra === "legacy" ? { protocolEra: "legacy" as const } : {}),
+      };
 
   saveMetadataCache({ version: 1, servers: { [serverName]: entry } });
 }

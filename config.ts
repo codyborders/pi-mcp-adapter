@@ -453,13 +453,14 @@ function mergeServerMaps(
       baseEntry = { ...existing };
       for (const field of [
         "command", "args", "env", "cwd", "url", "headers", "auth",
-        "bearerToken", "bearerTokenEnv", "oauth",
+        "bearerToken", "bearerTokenEnv", "oauth", "protocolMode",
       ] as const) {
         delete baseEntry[field];
       }
     } else if (existing?.socket && (typeof definition.command === "string" || typeof definition.url === "string")) {
       baseEntry = { ...existing };
       delete baseEntry.socket;
+      delete baseEntry.protocolMode;
     }
     if (existing && typeof definition.url === "string" && definition.url !== existing.url) {
       if (baseEntry === existing) baseEntry = { ...existing };

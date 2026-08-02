@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { updateMetadataCache } from "../init.ts";
-import { loadMetadataCache } from "../metadata-cache.ts";
+import { computeServerHash, loadMetadataCache, saveMetadataCache } from "../metadata-cache.ts";
 
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 let agentDir: string;
@@ -26,7 +26,7 @@ describe("modern metadata persistence", () => {
     const connection = {
       status: "connected",
       protocolEra: "modern",
-      metadataCachePolicy: { cacheScope: "public", expiresAt },
+      metadataCachePolicy: { status: "public", expiresAt },
       tools: [],
       resources: [],
       prompts: [],
@@ -63,5 +63,81 @@ describe("modern metadata persistence", () => {
     updateMetadataCache(state as never, "demo");
 
     expect(loadMetadataCache()?.servers.demo).toBeUndefined();
+  });
+
+  it("does not preserve stale resources after an empty modern result", () => {
+    const definition = { command: "node" };
+    saveMetadataCache({
+      version: 1,
+      servers: {
+        demo: {
+          configHash: computeServerHash(definition),
+          protocolEra: "modern",
+          cacheScope: "public",
+          expiresAt: Date.now() + 60_000,
+          tools: [],
+          resources: [{ uri: "ui://stale", name: "Stale" }],
+          cachedAt: Date.now(),
+        },
+      },
+    });
+    const connection = {
+      status: "connected",
+      protocolEra: "modern",
+      metadataCachePolicy: { status: "public", expiresAt: Date.now() + 60_000 },
+      tools: [],
+      resources: [],
+      prompts: [],
+      promptDiscoveryFailed: false,
+    };
+    const state = {
+      manager: { getConnection: () => connection },
+      config: { mcpServers: { demo: definition } },
+    };
+
+    updateMetadataCache(state as never, "demo");
+
+    expect(loadMetadataCache()?.servers.demo.resources).toEqual([]);
+  });
+
+  it("keeps the prior modern snapshot unchanged after incomplete discovery", () => {
+    const definition = { command: "node" };
+    const expiresAt = Date.now() + 60_000;
+    saveMetadataCache({
+      version: 1,
+      servers: {
+        demo: {
+          configHash: computeServerHash(definition),
+          protocolEra: "modern",
+          cacheScope: "public",
+          expiresAt,
+          tools: [{ name: "cached-tool" }],
+          resources: [],
+          prompts: [{ name: "cached-prompt" }],
+          cachedAt: Date.now(),
+        },
+      },
+    });
+    const connection = {
+      status: "connected",
+      protocolEra: "modern",
+      metadataCachePolicy: { status: "incomplete" },
+      tools: [{ name: "fresh-tool" }],
+      resources: [],
+      prompts: [],
+      promptDiscoveryFailed: true,
+    };
+    const state = {
+      manager: { getConnection: () => connection },
+      config: { mcpServers: { demo: definition } },
+    };
+
+    updateMetadataCache(state as never, "demo");
+
+    expect(loadMetadataCache()?.servers.demo).toMatchObject({
+      expiresAt,
+      tools: [{ name: "cached-tool" }],
+      prompts: [{ name: "cached-prompt" }],
+    });
   });
 });

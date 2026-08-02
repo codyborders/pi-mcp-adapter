@@ -87,9 +87,15 @@ describe("config discovery", () => {
 
     writeJson(join(home, ".config", "mcp", "mcp.json"), {
       mcpServers: {
-        toSocket: { command: "old", args: ["--old"], env: { OLD: "1" }, cwd: "/old" },
-        toCommand: { socket: "/old.sock" },
-        toUrl: { socket: "/old.sock" },
+        toSocket: {
+          command: "old",
+          args: ["--old"],
+          env: { OLD: "1" },
+          cwd: "/old",
+          protocolMode: "2026-07-28",
+        },
+        toCommand: { socket: "/old.sock", protocolMode: "legacy" },
+        toUrl: { socket: "/old.sock", protocolMode: "legacy" },
       },
     });
     writeJson(join(home, ".pi", "agent", "mcp.json"), {

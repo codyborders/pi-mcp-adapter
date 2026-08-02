@@ -218,6 +218,8 @@ export interface McpTraceObserver {
   record(event: McpTraceEvent): void;
 }
 
+const instrumentedTransports = new WeakSet<Transport>();
+
 export function isMcpTraceEnabled(
   definition: { trace?: boolean },
   settings?: McpTraceSettings,
@@ -230,12 +232,14 @@ export function isMcpTraceEnabled(
  * assigns `onmessage` during connect, so the setter must keep the observer in
  * front of whichever callback the SDK installs.
  */
-export function wrapTransportWithMcpTrace<T extends Transport>(
+export function instrumentTransportWithMcpTrace<T extends Transport>(
   transport: T,
   server: string,
   transportKind: McpTraceTransport,
   observer: McpTraceObserver,
 ): T {
+  if (instrumentedTransports.has(transport)) return transport;
+
   let messageHandler = transport.onmessage;
   const originalSend = transport.send.bind(transport);
   const record = (event: McpTraceEvent): void => {
@@ -278,6 +282,8 @@ export function wrapTransportWithMcpTrace<T extends Transport>(
       if (handler !== tracedMessageHandler) messageHandler = handler;
     },
   });
+
+  instrumentedTransports.add(transport);
 
   // Preserve the concrete transport instance. SDK v2 uses stdio transport
   // identity to probe legacy servers in a disposable sibling process.

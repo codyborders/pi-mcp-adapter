@@ -114,7 +114,7 @@ describe("McpServerManager modern handshake", () => {
 
     expect(connection.tools.map(tool => tool.name)).toEqual(["http_modern_tool"]);
     expect(connection.protocolEra).toBe("modern");
-    expect(connection.metadataCachePolicy?.cacheScope).toBe("public");
+    expect(connection.metadataCachePolicy).toMatchObject({ status: "public" });
     expect(connection.metadataCachePolicy?.expiresAt).toBeGreaterThan(
       connectedAt + 23 * 60 * 60 * 1000,
     );
@@ -123,6 +123,69 @@ describe("McpServerManager modern handshake", () => {
     );
     expect(methods.filter(method => method === "server/discover")).toHaveLength(1);
     expect(methods).not.toContain("initialize");
+  });
+
+  it("marks modern metadata incomplete when an advertised list request fails", async () => {
+    const server = http.createServer(async (request, response) => {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      const message = JSON.parse(body) as { id?: string | number; method?: string };
+
+      if (message.method === "server/discover") {
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            resultType: "complete",
+            supportedVersions: ["2026-07-28"],
+            capabilities: { tools: {}, prompts: {} },
+            ttlMs: 60_000,
+            cacheScope: "public",
+            _meta: {
+              "io.modelcontextprotocol/serverInfo": { name: "partial-modern", version: "1.0.0" },
+            },
+          },
+        }));
+        return;
+      }
+      if (message.method === "tools/list") {
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            resultType: "complete",
+            tools: [],
+            ttlMs: 60_000,
+            cacheScope: "public",
+          },
+        }));
+        return;
+      }
+      if (message.method === "prompts/list") {
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+          jsonrpc: "2.0",
+          id: message.id,
+          error: { code: -32603, message: "prompt discovery unavailable" },
+        }));
+        return;
+      }
+      response.writeHead(400).end();
+    });
+    servers.push(server);
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("server did not bind");
+
+    const manager = new McpServerManager();
+    managers.push(manager);
+    const connection = await manager.connect("partial-modern", {
+      url: `http://127.0.0.1:${address.port}/mcp`,
+      auth: false,
+      protocolMode: "2026-07-28",
+    });
+
+    expect(connection.promptDiscoveryFailed).toBe(true);
+    expect(connection.metadataCachePolicy).toEqual({ status: "incomplete" });
   });
 
   it("connects to a strict MCP 2026-07-28 stdio server without initialize", async () => {
@@ -149,7 +212,7 @@ describe("McpServerManager modern handshake", () => {
     expect(connection.tools.map(tool => tool.name)).toEqual(["modern_tool"]);
     expect(connection.protocolEra).toBe("modern");
     expect(connection.protocolVersion).toBe("2026-07-28");
-    expect(connection.metadataCachePolicy).toEqual({ cacheScope: "private" });
+    expect(connection.metadataCachePolicy).toEqual({ status: "private" });
     expect(connection.client.autoOpenedSubscription).toBeDefined();
 
     const result = await connection.client.callTool({ name: "modern_tool", arguments: {} });

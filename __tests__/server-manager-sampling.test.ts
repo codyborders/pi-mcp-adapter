@@ -244,7 +244,7 @@ describe("McpServerManager sampling", () => {
     freshClient.options.listChanged.resources.onChanged(null, freshResources);
     expect(manager.getConnection("demo")?.tools).toEqual(freshTools);
     expect(manager.getConnection("demo")?.resources).toEqual(freshResources);
-    expect(manager.getConnection("demo")?.metadataCachePolicy).toEqual({ cacheScope: "private" });
+    expect(manager.getConnection("demo")?.metadataCachePolicy).toEqual({ status: "private" });
     expect(metadataChanged).toHaveBeenCalledWith("demo", "tools-list-changed");
     expect(metadataChanged).toHaveBeenCalledWith("demo", "resources-list-changed");
   });

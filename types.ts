@@ -560,17 +560,20 @@ export interface CachedPrompt {
   arguments?: { name: string; description?: string; required?: boolean }[];
 }
 
-export interface ServerCacheEntry {
+interface ServerCacheEntryContents {
   configHash: string;
-  protocolEra?: "legacy" | "modern";
-  cacheScope?: "public" | "private";
-  expiresAt?: number;
   tools: CachedTool[];
   resources: CachedResource[];
   prompts?: CachedPrompt[];
   instructions?: string;
   cachedAt: number;
 }
+
+export type ServerCacheEntry = ServerCacheEntryContents & (
+  | { protocolEra?: "legacy"; cacheScope?: never; expiresAt?: never }
+  | { protocolEra: "modern"; cacheScope: "private"; expiresAt?: never }
+  | { protocolEra: "modern"; cacheScope: "public"; expiresAt: number }
+);
 
 export interface MetadataCache {
   version: number;

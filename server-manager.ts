@@ -55,7 +55,7 @@ import {
   McpTraceWriter,
   type McpTraceObserver,
   traceTransportKind,
-  wrapTransportWithMcpTrace,
+  instrumentTransportWithMcpTrace,
 } from "./mcp-trace.ts";
 
 const MAX_CAPTURED_STDERR_BYTES = 8 * 1024;
@@ -106,10 +106,14 @@ function appendStderrTail(tail: Buffer, chunk: Buffer | string): Buffer {
     : combined;
 }
 
-interface MetadataCachePolicy {
-  cacheScope: "public" | "private";
-  expiresAt?: number;
-}
+type MetadataCachePolicy =
+  | { status: "private" }
+  | { status: "public"; expiresAt: number }
+  | { status: "incomplete" };
+
+type ClientTransportSetup =
+  | { state: "pending"; client: Client; transport: Transport }
+  | { state: "connected"; client: Client; transport: Transport };
 
 export interface ServerConnection {
   client: Client;
@@ -325,7 +329,6 @@ export class McpServerManager {
     requestSignal?: AbortSignal,
   ): Promise<ServerConnection> {
     throwIfAborted(signal);
-    let client: Client;
 
     const tracingEnabled = isMcpTraceEnabled(definition, this.traceSettings);
     const traceWriter = tracingEnabled
@@ -335,8 +338,7 @@ export class McpServerManager {
       ? { record: event => traceWriter.write(event) }
       : undefined;
 
-    let transport: Transport;
-    let isClientConnected = false;
+    let setup: ClientTransportSetup;
     let stderrTail: Buffer<ArrayBufferLike> = Buffer.alloc(0);
     const configuredTransports = [definition.command, definition.url, definition.socket]
       .filter(value => typeof value === "string" && value.length > 0);
@@ -345,7 +347,7 @@ export class McpServerManager {
     }
 
     if (definition.command) {
-      client = this.createClient(name, definition);
+      const client = this.createClient(name, definition);
       let command = definition.command;
       let args = definition.args ?? [];
 
@@ -373,27 +375,30 @@ export class McpServerManager {
           stderrTail = appendStderrTail(stderrTail, chunk);
         });
       }
-      transport = stdioTransport;
+      setup = { state: "pending", client, transport: stdioTransport };
     } else if (definition.url) {
-      const connected = await this.createHttpTransport(definition, name, signal, requestSignal, traceObserver);
-      client = connected.client;
-      transport = connected.transport;
-      isClientConnected = true;
+      const connected = await this.connectHttpClient(definition, name, signal, requestSignal, traceObserver);
+      setup = { state: "connected", ...connected };
     } else {
-      client = this.createClient(name, definition);
-      transport = new UnixSocketClientTransport(resolveConfigPath(definition.socket!)!);
+      setup = {
+        state: "pending",
+        client: this.createClient(name, definition),
+        transport: new UnixSocketClientTransport(resolveConfigPath(definition.socket!)!),
+      };
     }
 
-    if (traceObserver && !isClientConnected) {
+    const client = setup.client;
+    let transport = setup.transport;
+    if (traceObserver && setup.state === "pending") {
       const traceTransportKindValue = traceTransportKind(definition, transport);
-      transport = wrapTransportWithMcpTrace(transport, name, traceTransportKindValue, traceObserver);
+      transport = instrumentTransportWithMcpTrace(transport, name, traceTransportKindValue, traceObserver);
     }
 
     throwIfAborted(signal);
     const requestOptions = this.buildRequestOptions(definition, requestSignal);
 
     try {
-      if (!isClientConnected) {
+      if (setup.state === "pending") {
         await this.connectClientWithAbort(client, transport, requestOptions, signal);
       }
       this.attachAdapterNotificationHandlers(name, client);
@@ -444,7 +449,7 @@ export class McpServerManager {
       connection.resources = resources;
       if (connection.protocolEra === "modern") {
         connection.metadataCachePolicy = this.metadataCachePolicies.get(client)
-          ?? { cacheScope: "private" };
+          ?? { status: "private" };
         this.metadataCachePolicies.delete(client);
       }
       connection.prompts = promptResult.prompts;
@@ -663,7 +668,7 @@ export class McpServerManager {
 
   private invalidateModernMetadataCachePolicy(connection: ServerConnection): void {
     if (connection.protocolEra === "modern") {
-      connection.metadataCachePolicy = { cacheScope: "private" };
+      connection.metadataCachePolicy = { status: "private" };
     }
   }
 
@@ -693,7 +698,7 @@ export class McpServerManager {
     accepted.add(elicitationId);
   }
 
-  private async createHttpTransport(
+  private async connectHttpClient(
     definition: ServerDefinition,
     serverName: string,
     signal?: AbortSignal,
@@ -762,7 +767,7 @@ export class McpServerManager {
         authProvider,
       });
       const probeTransport = traceObserver
-        ? wrapTransportWithMcpTrace(streamableTransport, serverName, "streamable-http", traceObserver)
+        ? instrumentTransportWithMcpTrace(streamableTransport, serverName, "streamable-http", traceObserver)
         : streamableTransport;
       const testClient = this.createClient(serverName, definition);
       let probeCleanupAttempted = false;
@@ -817,7 +822,7 @@ export class McpServerManager {
         const fallbackClient = this.createClient(serverName, definition);
         const sseTransport = new SSEClientTransport(url, { requestInit, authProvider });
         const fallbackTransport = traceObserver
-          ? wrapTransportWithMcpTrace(sseTransport, serverName, "sse", traceObserver)
+          ? instrumentTransportWithMcpTrace(sseTransport, serverName, "sse", traceObserver)
           : sseTransport;
         await this.connectClientWithAbort(
           fallbackClient,
@@ -847,7 +852,7 @@ export class McpServerManager {
   private captureMetadataCachePolicy(client: Client, result: object): void {
     if (client.getProtocolEra() !== "modern") return;
     const current = this.metadataCachePolicies.get(client);
-    if (current?.cacheScope === "private") return;
+    if (current?.status === "private") return;
     const cacheHint = result as { cacheScope?: unknown; ttlMs?: unknown };
     if (
       cacheHint.cacheScope !== "public"
@@ -855,15 +860,22 @@ export class McpServerManager {
       || !Number.isFinite(cacheHint.ttlMs)
       || cacheHint.ttlMs <= 0
     ) {
-      this.metadataCachePolicies.set(client, { cacheScope: "private" });
+      this.metadataCachePolicies.set(client, { status: "private" });
       return;
     }
+    if (current?.status === "incomplete") return;
 
     const expiresAt = Date.now() + Math.min(cacheHint.ttlMs, MAX_CACHE_TTL_MS);
     this.metadataCachePolicies.set(client, {
-      cacheScope: "public",
-      expiresAt: current?.expiresAt === undefined ? expiresAt : Math.min(current.expiresAt, expiresAt),
+      status: "public",
+      expiresAt: current?.status === "public" ? Math.min(current.expiresAt, expiresAt) : expiresAt,
     });
+  }
+
+  private markMetadataCacheIncomplete(client: Client): void {
+    if (client.getProtocolEra() !== "modern") return;
+    if (this.metadataCachePolicies.get(client)?.status === "private") return;
+    this.metadataCachePolicies.set(client, { status: "incomplete" });
   }
 
   private async fetchAllPrompts(
@@ -885,6 +897,7 @@ export class McpServerManager {
       return { prompts, failed: false };
     } catch (error) {
       if (requestOptions?.signal?.aborted) throwIfAborted(requestOptions.signal);
+      this.markMetadataCacheIncomplete(client);
       const message = error instanceof Error ? error.message : String(error);
       logger.debug(`MCP: prompts/list failed: ${message}`);
       return { prompts: [], failed: true };
@@ -911,7 +924,8 @@ export class McpServerManager {
       if (requestOptions?.signal?.aborted) {
         throwIfAborted(requestOptions.signal);
       }
-      // The server advertises resources but the listing failed
+      this.markMetadataCacheIncomplete(client);
+      // The server advertises resources but the listing failed.
       return [];
     }
   }
